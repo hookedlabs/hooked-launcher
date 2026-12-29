@@ -396,17 +396,23 @@ mod tests {
     }
 
     /// The embedded copies are hooked's scripts: they only serve branches that lack them, but
-    /// should still be the current ones.
+    /// should still run the current ones. Comments aside: rewording one in hooked changes nothing
+    /// a run does.
     #[test]
     fn the_embedded_scripts_are_hooked_s() {
+        let code = |s: &str| -> Vec<String> {
+            s.lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .map(str::to_string)
+                .collect()
+        };
         let hooked = test_checkout();
-        assert_eq!(
-            std::fs::read_to_string(hooked.join(NPM_DEPS_PATH)).unwrap(),
-            NPM_DEPS
-        );
-        assert_eq!(
-            std::fs::read_to_string(hooked.join(INSTALL_APP_PATH)).unwrap(),
-            INSTALL_APP
-        );
+        for (path, embedded) in [(NPM_DEPS_PATH, NPM_DEPS), (INSTALL_APP_PATH, INSTALL_APP)] {
+            let theirs = std::fs::read_to_string(hooked.join(path)).unwrap();
+            assert!(
+                code(&theirs) == code(embedded),
+                "scripts/ holds an old copy of hooked's {path}: copy it again"
+            );
+        }
     }
 }
