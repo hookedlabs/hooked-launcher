@@ -1,0 +1,5 @@
+/target
+# Built from icons/icon.svg by scripts/icons
+/icons/icon.icns
+# hooked's checkout, cloned by CI for the tests
+/.hooked
