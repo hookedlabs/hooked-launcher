@@ -6,9 +6,14 @@ on:
   pull_request:
 
 jobs:
-  # The tests read hooked's own files (its EXTENSION_API, its fixtures): a checkout of hooked's main.
+  # On both platforms the launcher runs on: each compiles its own service manager code. The tests
+  # read hooked's own files (its EXTENSION_API, its fixtures): a checkout of hooked's main.
   test:
-    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, macos-latest]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -20,12 +25,14 @@ jobs:
           install_args: rust
       - uses: Swatinem/rust-cache@v2
       # The system libraries Rune links against, as hooked's desktop-setup action installs them.
-      - run: |
+      - if: runner.os == 'Linux'
+        run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
             libxcb1-dev libfontconfig1-dev libdbus-1-dev libgtk-3-dev libvulkan-dev libudev-dev \
             libssl-dev pkg-config
+      - run: cargo fmt --check
       - run: cargo test --locked
         env:
           HOOKED_CHECKOUT: .hooked
