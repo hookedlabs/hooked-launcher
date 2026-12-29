@@ -1,6 +1,6 @@
 [tools]
-# The same Rust as hooked's desktop/mise.toml.
-rust = "1.100.1"
+# The same Rust as hooked's desktop/mise.toml, with rustfmt for CI's `cargo fmt --check`.
+rust = { version = "1.100.1", components = "rustfmt" }
 # Draws the app icons from icons/icon.svg (scripts/icons).
 resvg = "0.51.0"
 
