@@ -36,42 +36,82 @@ fn runs_once_fully_read(script: &str) -> bool {
     script.trim_end().ends_with("\nmain \"$@\"")
 }
 
+/// The service manager, as hooked's service-* tasks know it: launchd on macOS (the job
+/// `com.hooked.dashboard`), systemd --user on Linux (the unit `hooked-dashboard`).
+const MACOS: bool = cfg!(target_os = "macos");
+
 /// `HOOKED_SERVICE_LABEL` wins, as in hooked's `mise run service-restart`: a service installed
-/// another way than `mise run service-install` (e.g. home-manager) has its own label.
+/// another way than `mise run service-install` (e.g. home-manager) has its own label, or unit name.
 fn service_label() -> String {
-    std::env::var("HOOKED_SERVICE_LABEL").unwrap_or_else(|_| "com.hooked.dashboard".into())
+    std::env::var("HOOKED_SERVICE_LABEL").unwrap_or_else(|_| default_label(MACOS).into())
+}
+
+fn default_label(macos: bool) -> &'static str {
+    if macos {
+        "com.hooked.dashboard"
+    } else {
+        "hooked-dashboard"
+    }
 }
 
 /// Whether a switch also updates the desktop app. Absent, nobody uses it here: no Rust and Zig
 /// toolchain, nor a 5 GB build, is imposed for it. Its old "hooked (Rune).app" name does not count;
-/// `mise run desktop` migrates it.
+/// `mise run desktop` migrates it. macOS only: hooked has no recipe that installs the app on Linux,
+/// where it updates itself from the `edge` pre-release.
 pub fn desktop_app_installed() -> bool {
-    cfg!(target_os = "macos") && Path::new("/Applications/hooked.app").exists()
+    MACOS && Path::new("/Applications/hooked.app").exists()
 }
 
 /// The checkout the service runs from. `HOOKED_REPO` wins; otherwise the working directory of the
-/// service's launchd job (`mise run service-install` sets it to the checkout). Neither: an empty
-/// path, on which the first git read fails and says so.
+/// service's launchd job or systemd unit (`mise run service-install` sets it to the checkout).
+/// Neither: an empty path, on which the first git read fails and says so.
 pub fn repo() -> PathBuf {
     if let Ok(p) = std::env::var("HOOKED_REPO") {
         return p.into();
     }
-    let Some(home) = std::env::var_os("HOME") else {
-        return PathBuf::new();
-    };
-    let plist = Path::new(&home)
-        .join("Library/LaunchAgents")
-        .join(format!("{}.plist", service_label()));
-    // The system plutil (not the login environment, which takes seconds to resolve): this runs at
-    // startup.
-    Command::new("/usr/bin/plutil")
-        .args(["-extract", "WorkingDirectory", "raw", "-o", "-"])
-        .arg(&plist)
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let argv = working_dir_argv(MACOS, &home, &service_label());
+    // Not the login environment, which takes seconds to resolve: this runs at startup.
+    Command::new(&argv[0])
+        .args(&argv[1..])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
         .unwrap_or_default()
+}
+
+/// The command that prints the service's working directory. launchd: the job's plist, where
+/// `mise run service-install` writes it (the system plutil). systemd: `systemctl show`, which also
+/// sees a unit installed elsewhere (home-manager), and prints nothing for a unit without one.
+fn working_dir_argv(macos: bool, home: &Path, label: &str) -> Vec<String> {
+    if macos {
+        let plist = home.join(format!("Library/LaunchAgents/{label}.plist"));
+        let plist = plist.to_string_lossy().into_owned();
+        [
+            "/usr/bin/plutil",
+            "-extract",
+            "WorkingDirectory",
+            "raw",
+            "-o",
+            "-",
+            &plist,
+        ]
+        .map(String::from)
+        .to_vec()
+    } else {
+        [
+            "systemctl",
+            "--user",
+            "show",
+            "-p",
+            "WorkingDirectory",
+            "--value",
+            label,
+        ]
+        .map(String::from)
+        .to_vec()
+    }
 }
 
 /// A hooked checkout for the tests that need hooked's own files (its `EXTENSION_API`, its
@@ -90,8 +130,9 @@ pub fn test_checkout() -> PathBuf {
     dir
 }
 
-/// The login shell's environment, resolved once. Started from the Finder, the app gets launchd's
-/// bare PATH: no mise, node or npm. Same probe as `loginEnv()` in server/agent.js.
+/// The login shell's environment, resolved once. Started from the Finder or a desktop entry, the
+/// app gets the service manager's bare PATH: no mise, node or npm. Same probe as `loginEnv()` in
+/// hooked's server/agent.js.
 fn login_env() -> &'static HashMap<String, String> {
     static ENV: OnceLock<HashMap<String, String>> = OnceLock::new();
     ENV.get_or_init(|| {
@@ -235,20 +276,26 @@ fn post_json_to(base: &str, path: &str, body: &Value, timeout: Duration) -> Resu
         .map_err(|e| e.to_string())
 }
 
-/// The only place that knows the service manager: launchd on macOS. A Linux port would call
-/// `systemctl --user restart hooked-dashboard` here.
+/// Restarts the service the way hooked's `mise run service-restart` does.
 pub fn restart_service(log: &mut String, repo: &Path) -> Result<(), String> {
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
-    let target = format!("gui/{uid}/{}", service_label());
-    run(
-        log,
-        repo,
-        &["launchctl", "kickstart", "-k", &target],
-        &[],
-        None,
-    )
-    .map(drop)
+    let argv = restart_argv(MACOS, uid, &service_label());
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    run(log, repo, &argv, &[], None).map(drop)
+}
+
+fn restart_argv(macos: bool, uid: u32, label: &str) -> Vec<String> {
+    if macos {
+        let target = format!("gui/{uid}/{label}");
+        ["launchctl", "kickstart", "-k", &target]
+            .map(String::from)
+            .to_vec()
+    } else {
+        ["systemctl", "--user", "restart", label]
+            .map(String::from)
+            .to_vec()
+    }
 }
 
 /// Waits for the service's session list to answer, which needs the whole back end up.
@@ -364,6 +411,44 @@ mod tests {
     /// Fed on stdin, bash runs each line as it reads it: a command reading stdin would swallow the
     /// rest of the script. Wrapped in `main`, the whole script is read before anything runs.
     #[test]
+    fn the_service_manager_is_hooked_s() {
+        assert_eq!(default_label(true), "com.hooked.dashboard");
+        assert_eq!(default_label(false), "hooked-dashboard");
+        assert_eq!(
+            restart_argv(true, 501, "com.hooked.dashboard"),
+            [
+                "launchctl",
+                "kickstart",
+                "-k",
+                "gui/501/com.hooked.dashboard"
+            ]
+        );
+        assert_eq!(
+            restart_argv(false, 1000, "hooked-dashboard"),
+            ["systemctl", "--user", "restart", "hooked-dashboard"]
+        );
+        let home = Path::new("/home/me");
+        assert_eq!(
+            working_dir_argv(false, home, "hooked-dashboard"),
+            [
+                "systemctl",
+                "--user",
+                "show",
+                "-p",
+                "WorkingDirectory",
+                "--value",
+                "hooked-dashboard"
+            ]
+        );
+        assert_eq!(
+            working_dir_argv(true, home, "com.hooked.dashboard")
+                .last()
+                .unwrap(),
+            "/home/me/Library/LaunchAgents/com.hooked.dashboard.plist"
+        );
+    }
+
+    #[test]
     fn install_app_runs_only_once_fully_read() {
         assert!(runs_once_fully_read(INSTALL_APP));
     }
@@ -382,7 +467,10 @@ mod tests {
         std::fs::create_dir_all(repo.join("deploy")).unwrap();
         std::fs::create_dir_all(repo.join("desktop/scripts")).unwrap();
         std::fs::write(repo.join(NPM_DEPS_PATH), "echo deps\n").unwrap();
-        assert_eq!(checkout_script(&repo, NPM_DEPS_PATH, NPM_DEPS), "echo deps\n");
+        assert_eq!(
+            checkout_script(&repo, NPM_DEPS_PATH, NPM_DEPS),
+            "echo deps\n"
+        );
         // An install-app not wrapped in `main` cannot be fed on stdin: the embedded copy.
         std::fs::write(repo.join(INSTALL_APP_PATH), "echo app\n").unwrap();
         assert_eq!(
@@ -391,7 +479,10 @@ mod tests {
         );
         let wrapped = "main() { echo app; }\nmain \"$@\"\n";
         std::fs::write(repo.join(INSTALL_APP_PATH), wrapped).unwrap();
-        assert_eq!(checkout_script(&repo, INSTALL_APP_PATH, INSTALL_APP), wrapped);
+        assert_eq!(
+            checkout_script(&repo, INSTALL_APP_PATH, INSTALL_APP),
+            wrapped
+        );
         let _ = std::fs::remove_dir_all(&repo);
     }
 

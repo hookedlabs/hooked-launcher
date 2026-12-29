@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Builds icons/icon.icns (the app bundle's icon) from icons/icon.svg, the one source, a copy of
-hooked's desktop/icons/icon.svg. Only the SVG is committed: `mise run install` runs this first.
+"""Builds the launcher's icons from icons/icon.svg, the one source, a copy of hooked's
+desktop/icons/icon.svg: icons/icon.icns (the macOS app bundle) and icons/icon-512.png (the Linux
+desktop entry). Only the SVG is committed: `mise run install` runs this first.
 
-The same drawing as hooked's desktop/scripts/icons, reduced to the .icns. Needs `resvg` and
+The same drawing as hooked's desktop/scripts/icons, reduced to those two. Needs `resvg` and
 Python 3, nothing else: the .icns is written here, since `iconutil` only exists on a Mac. resvg is
 a mise tool (mise.toml): without it on the PATH, this script runs itself again under `mise exec`,
 which installs it.
 
 The .icns follows Apple's grid: the icon body is 824 px of the 1024 canvas, the rest transparent
-(MAC_BODY=1024 keeps it full bleed)."""
+(MAC_BODY=1024 keeps it full bleed). The PNG fills its square."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "icons")
@@ -45,10 +46,12 @@ def render(size, body, out):
 
 mac = lambda n: render(n, n * mac_body // 1024, os.path.join(tmp, f"mac{n}.png"))
 
+open(os.path.join(here, "icon-512.png"), "wb").write(render(512, 512, os.path.join(tmp, "512.png")))
+
 # .icns: a list of PNGs, one per slot.
 slots = [("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024)]
 chunks = b"".join(t.encode() + struct.pack(">I", 8 + len(d)) + d for t, n in slots for d in [mac(n)])
 open(os.path.join(here, "icon.icns"), "wb").write(b"icns" + struct.pack(">I", 8 + len(chunks)) + chunks)
 
 shutil.rmtree(tmp)
-print("icons: icon.icns")
+print("icons: icon.icns, icon-512.png")

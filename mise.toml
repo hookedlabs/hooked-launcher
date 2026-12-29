@@ -1,34 +1,68 @@
 [tools]
 # The same Rust as hooked's desktop/mise.toml.
 rust = "1.100.1"
-# Draws the app icon from icons/icon.svg (scripts/icons).
+# Draws the app icons from icons/icon.svg (scripts/icons).
 resvg = "0.51.0"
 
-# Replaces the installed app and relaunches it: a single launchable copy, so there is never a doubt
-# about which version runs. Ends with a restart of the hooked service (no rebuild: switching it to a
-# branch is the launcher's job), last, after the app is open: the restart can take down the session
-# running this task. HOOKED_SERVICE_LABEL names another service, as in hooked's service-restart.
+# Replaces the installed launcher and relaunches it: a single launchable copy, so there is never a
+# doubt about which version runs. macOS: /Applications/hooked-launcher.app. Linux: the binary in
+# ~/.local/bin and a desktop entry (with its icon) in ~/.local/share. Ends with a restart of the
+# hooked service (no rebuild: switching it to a branch is the launcher's job), last, after the
+# launcher is open: the restart can take down the session running this task. The service is the
+# one hooked's service-restart restarts: launchd's com.hooked.dashboard or systemd's
+# hooked-dashboard, or HOOKED_SERVICE_LABEL.
 [tasks.install]
-description = "Build hooked-launcher, install it in /Applications and restart the hooked service"
+description = "Build hooked-launcher, install it (macOS: /Applications, Linux: ~/.local) and restart the hooked service"
 run = """
 set -e
 scripts/icons
 cargo build --release --locked
-APP="target/hooked-launcher.app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/hooked-launcher "$APP/Contents/MacOS/"
-cp Info.plist "$APP/Contents/"
-cp icons/icon.icns "$APP/Contents/Resources/"
-codesign --force --sign - "$APP"
-osascript -e 'quit app id "dev.qjoly.hooked-launcher"' 2>/dev/null || true
-sleep 1
-rm -rf "/Applications/hooked-launcher.app"
-ditto "$APP" "/Applications/hooked-launcher.app"
-open "/Applications/hooked-launcher.app"
-LABEL="${HOOKED_SERVICE_LABEL:-com.hooked.dashboard}"
-launchctl kickstart -k "gui/$(id -u)/$LABEL"
-echo "✅ Service $LABEL restarted."
+case "$(uname -s)" in
+Darwin)
+  APP="target/hooked-launcher.app"
+  rm -rf "$APP"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+  cp target/release/hooked-launcher "$APP/Contents/MacOS/"
+  cp Info.plist "$APP/Contents/"
+  cp icons/icon.icns "$APP/Contents/Resources/"
+  codesign --force --sign - "$APP"
+  osascript -e 'quit app id "dev.qjoly.hooked-launcher"' 2>/dev/null || true
+  sleep 1
+  rm -rf "/Applications/hooked-launcher.app"
+  ditto "$APP" "/Applications/hooked-launcher.app"
+  open "/Applications/hooked-launcher.app"
+  LABEL="${HOOKED_SERVICE_LABEL:-com.hooked.dashboard}"
+  launchctl kickstart -k "gui/$(id -u)/$LABEL"
+  ;;
+Linux)
+  BIN="$HOME/.local/bin/hooked-launcher"
+  DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+  pkill -x hooked-launcher 2>/dev/null && sleep 1 || true
+  install -Dm755 target/release/hooked-launcher "$BIN"
+  install -Dm644 icons/icon-512.png "$DATA/icons/hicolor/512x512/apps/hooked-launcher.png"
+  mkdir -p "$DATA/applications"
+  cat > "$DATA/applications/hooked-launcher.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=hooked launcher
+Comment=Switch the hooked service between branches and manage its extensions
+Exec=$BIN
+Icon=hooked-launcher
+Terminal=false
+Categories=Development;
+EOF
+  update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
+  # Detached from this task, so it outlives the terminal and the service restart below.
+  setsid "$BIN" </dev/null >/dev/null 2>&1 &
+  LABEL="${HOOKED_SERVICE_LABEL:-hooked-dashboard}"
+  systemctl --user restart "$LABEL"
+  ;;
+*)
+  echo "✗ unsupported OS: $(uname -s)" >&2
+  exit 1
+  ;;
+esac
+echo "✅ hooked-launcher installed, service $LABEL restarted."
 """
 
 [tasks.test]
